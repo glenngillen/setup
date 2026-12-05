@@ -14,8 +14,7 @@
     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json"
   },
   "enabledPlugins": {
-    "swift-lsp@claude-plugins-official": true,
-    "infracost-ai@infracost-ai": true
+    "swift-lsp@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "synapse": {

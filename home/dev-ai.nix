@@ -27,8 +27,11 @@ let
     env = baseClaudeSettings.env // {
       ENABLE_LSP_TOOL = "1";
     };
+    # Work-only plugins are enabled in claudeSettingsInfracost, never here.
+    # Explicit false keeps them off even if a plugin install re-enables them.
     enabledPlugins = baseClaudeSettings.enabledPlugins // {
-      "infracost@infracost" = true;
+      "infracost@infracost" = false;
+      "infracost-ai@infracost-ai" = false;
       "rust-analyzer-lsp@claude-plugins-official" = true;
       "typescript-lsp@claude-plugins-official" = true;
       "pyright-lsp@claude-plugins-official" = true;
@@ -41,34 +44,60 @@ let
       "astro-lsp@synapse" = true;
     };
     skipDangerousModePermissionPrompt = true;
+    # The personal profile can never use the work MCP servers, even if one is
+    # added later: a deny match wins over every allow.
+    deniedMcpServers = infracostMcpMatchers;
   };
+
+  # Work MCP servers. Defined only in the infracost profile's .claude.json
+  # (merged by the activation script below), never machine-wide, so the
+  # personal profile does not load them.
+  infracostMcpServers = (builtins.fromJSON (builtins.readFile ./configs/claude-infracost-mcp.json)).mcpServers;
+
+  # One matcher per work server, by URL (http) or exact command (stdio), used
+  # for the machine-wide allowlist and the personal profile's denylist.
+  infracostMcpMatchers = lib.mapAttrsToList (
+    _: server:
+    if server ? url then { serverUrl = server.url; } else { serverCommand = [ server.command ] ++ (server.args or [ ]); }
+  ) infracostMcpServers;
 
   # Machine-wide Claude Code policy, installed root-owned under
   # /Library/Application Support/ClaudeCode by the activation script below.
-  # Every claude process reads these for every account, whatever its
+  # Every claude process reads it for every account, whatever its
   # CLAUDE_CONFIG_DIR or flags, and nothing at a lower settings level can
-  # override them (verified 2026-10-02, Claude Code 2.1.286, including under
-  # the infracost org's server-managed settings).
+  # override it.
   #
-  # - managed-mcp.json takes exclusive control of MCP servers: claude refuses
-  #   --mcp-config/--strict-mcp-config, and user, project, and plugin servers
-  #   are ignored, so agents cannot add, rename, or swap servers.
-  # - managed-settings.json denies every write-capable tool on those servers
-  #   by exact name (classified tool by tool). Deny rules hold under
+  # - allowManagedMcpServersOnly + allowedMcpServers: no profile may use any
+  #   MCP server except the work servers above, and no profile's own settings
+  #   can widen the list. This replaces managed-mcp.json, which forced the
+  #   servers into every account (including personal) and made claude refuse
+  #   --mcp-config/--strict-mcp-config.
+  # - permissions.deny lists every write-capable tool on those servers by exact
+  #   name (classified tool by tool). Deny rules hold under
   #   --dangerously-skip-permissions and hide the tools from the model.
-  #   New vendor tools are NOT covered until added here.
+  #   New vendor tools are NOT covered until added there.
   #
   # This governs claude processes only. The MCP OAuth tokens still live in the
-  # agent's keychain, so a non-claude client could use them directly.
-  claudeManagedMcp = pkgs.writeText "claude-managed-mcp.json" (
-    builtins.readFile ./configs/claude-managed-mcp.json
-  );
+  # agent's keychain (shared by both profiles), so a non-claude client could use
+  # them directly; full separation would need a separate agent user.
   claudeManagedSettings = pkgs.writeText "claude-managed-settings.json" (
-    builtins.readFile ./configs/claude-managed-settings.json
+    builtins.toJSON (
+      builtins.fromJSON (builtins.readFile ./configs/claude-managed-settings.json)
+      // {
+        allowManagedMcpServersOnly = true;
+        allowedMcpServers = infracostMcpMatchers;
+      }
+    )
   );
 
   # Infracost profile: same settings but routed through LiteLLM gateway
-  claudeSettingsInfracost = claudeSettings // {
+  # Starts from claudeSettings minus the personal denylist, and enables the
+  # work-only plugins.
+  claudeSettingsInfracost = (builtins.removeAttrs claudeSettings [ "deniedMcpServers" ]) // {
+    enabledPlugins = claudeSettings.enabledPlugins // {
+      "infracost@infracost" = true;
+      "infracost-ai@infracost-ai" = true;
+    };
     env = claudeSettings.env // {
       ANTHROPIC_BASE_URL = "https://litellm.internal.dev.infracost.io";
       ANTHROPIC_CUSTOM_HEADERS = "x-litellm-api-key: ${config.sops.placeholder.LITELLM_API_KEY_INFRACOST}";
@@ -745,10 +774,12 @@ in
         echo "warning: could not disable auto-lock on the agent keychain" >&2
       fi
 
-      # Machine-wide Claude Code policy (see claudeManagedMcp above). Root-owned
-      # and read-only to everyone else, so agents cannot edit it.
+      # Machine-wide Claude Code policy (see claudeManagedSettings above).
+      # Root-owned and read-only to everyone else, so agents cannot edit it.
+      # managed-mcp.json is no longer used (work servers live in the infracost
+      # profile); remove any copy an earlier generation installed.
       install -d -m 755 -o root -g wheel "/Library/Application Support/ClaudeCode"
-      install -m 644 -o root -g wheel ${claudeManagedMcp} "/Library/Application Support/ClaudeCode/managed-mcp.json"
+      rm -f "/Library/Application Support/ClaudeCode/managed-mcp.json"
       install -m 644 -o root -g wheel ${claudeManagedSettings} "/Library/Application Support/ClaudeCode/managed-settings.json"
 
       # Write claude settings.json
@@ -799,6 +830,23 @@ in
           json.dump(d, f, indent=2)
       " "$CLAUDE_JSON" '${builtins.toJSON mcpConfig.mcpServers}'
 
+      # Work MCP servers go only into the infracost profile's .claude.json.
+      INFRACOST_CLAUDE_JSON="${synapseAgentHome}/.claude-infracost/.claude.json"
+      if [ ! -f "$INFRACOST_CLAUDE_JSON" ]; then
+        echo '{"hasCompletedOnboarding":true}' > "$INFRACOST_CLAUDE_JSON"
+        chown ${synapseAgentUser}:aicoders "$INFRACOST_CLAUDE_JSON"
+        chmod 600 "$INFRACOST_CLAUDE_JSON"
+      fi
+      ${pkgs.python3}/bin/python3 -c "
+      import json, sys
+      path = sys.argv[1]
+      with open(path) as f:
+          d = json.load(f)
+      d['mcpServers'] = json.loads(sys.argv[2])
+      with open(path, 'w') as f:
+          json.dump(d, f, indent=2)
+      " "$INFRACOST_CLAUDE_JSON" '${builtins.toJSON infracostMcpServers}'
+
       # Install rustup components as _synapseagent
       if command -v rustup >/dev/null 2>&1; then
         sudo -u ${synapseAgentUser} -H env HOME=${synapseAgentHome} PATH="/run/current-system/sw/bin:${synapseAgentHome}/.cargo/bin:/opt/homebrew/bin:$PATH" rustup component add rust-analyzer rustfmt 2>/dev/null || true
@@ -814,8 +862,10 @@ in
         $SA_CMD /opt/homebrew/bin/claude plugin marketplace add infracost/agent-skills 2>/dev/null || true
         $SA_CMD /opt/homebrew/bin/claude plugin marketplace add /Users/${primaryUser}/Development/personal/synapse/.claude-marketplace 2>/dev/null || true
 
-        # Infracost plugin
-        $SA_CMD /opt/homebrew/bin/claude plugin install infracost@infracost 2>/dev/null || true
+        # Infracost plugins: work profile only (its own CLAUDE_CONFIG_DIR), so
+        # installing never enables them in the personal profile.
+        $SA_CMD env CLAUDE_CONFIG_DIR=${synapseAgentHome}/.claude-infracost /opt/homebrew/bin/claude plugin marketplace add infracost/agent-skills 2>/dev/null || true
+        $SA_CMD env CLAUDE_CONFIG_DIR=${synapseAgentHome}/.claude-infracost /opt/homebrew/bin/claude plugin install infracost@infracost 2>/dev/null || true
 
         # Official LSP plugins
         for plugin in \
