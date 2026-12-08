@@ -961,14 +961,9 @@ in
       # binding (tmux forwards them), so bind the ones its defaults miss:
       # without wheel-down you can't scroll back, and without the release
       # events Claude never sees a selection end, so its copy-on-select
-      # lands one selection late. That copy is an OSC 52 sequence written by
-      # the program in the pane, which the default set-clipboard (external)
-      # drops; "on" forwards it to the outer terminal, and allow-passthrough
-      # covers the case where Claude wraps it for tmux.
+      # lands one selection late.
       home.file.".config/rmux/rmux.conf".text = ''
         set -g mouse on
-        set -g set-clipboard on
-        set -g allow-passthrough on
         bind-key -T root WheelDownPane send-keys -M
         bind-key -T root MouseUp1Pane send-keys -M
         bind-key -T root MouseUp2Pane send-keys -M
