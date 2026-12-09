@@ -75,9 +75,7 @@
       programs = {
         zsh = {
           initContent = ''
-            export GOPROXY=direct
             export GOPRIVATE=github.com/infracost/*
-            export GONOSUMDB=github.com/infracost/*
 
             function aws() {
               if [[ $1 == "login" ]]; then
@@ -143,9 +141,7 @@
         export GIT_CONFIG_COUNT=1
         export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_rsa"
 
-        export GOPROXY=direct
         export GOPRIVATE=github.com/infracost/*
-        export GONOSUMDB=github.com/infracost/*
 
         if ! command -v ic >/dev/null 2>&1
         then
