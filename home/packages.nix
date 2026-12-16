@@ -18,6 +18,7 @@
       yt-dlp
 
       # fonts
+      nerd-fonts.atkynson-mono
       nerd-fonts.fira-code
       nerd-fonts.fira-mono
       nerd-fonts.droid-sans-mono
