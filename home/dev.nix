@@ -134,6 +134,12 @@ in
 
     global.brewfile = true;
 
+    # Trusted via extraConfig because nix-darwin's tap submodule has no
+    # `trusted` option yet. See the same pattern in home/infracost.nix.
+    extraConfig = ''
+      tap "glenngillen/tap", trusted: { formulae: "tf" }
+    '';
+
     # homebrew is best for GUI apps
     # nixpkgs is best for CLI tools
     brews = [
@@ -164,6 +170,7 @@ in
       "zig"
       "xcodegen"
       "libpq"
+      "glenngillen/tap/tf"
     ];
 
     casks = [
@@ -224,9 +231,6 @@ in
           gphm = "git push heroku master";
           gpsm = "git push staging master";
           gadd = "git add";
-
-          # terraform
-          tf = "terraform";
 
           # heroku
           hk = "heroku";
